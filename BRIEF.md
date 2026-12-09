@@ -2,7 +2,7 @@
 
 Hand-off for the Claude session that builds this plugin. Read this and `README.md` (the challenge spec) first.
 
-Deadline: **Wed 9 Dec 2026, 09:00 CET.** The main branch of the public repo `Mangweli/never-say-it-twice` is scored as it stands then.
+Deadline: **Wed 9 Dec 2026, 12:00 CET.** The main branch of the public repo `Mangweli/never-say-it-twice` is scored as it stands then.
 
 ## Ground rules for this repo
 
