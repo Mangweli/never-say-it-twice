@@ -86,6 +86,16 @@ _DB_CLIENT_LINE = re.compile(r"mysql|mariadb", re.IGNORECASE)
 _DB_ATTACHED_P = re.compile(
     r"(?<![A-Za-z0-9-])-p(?:" + _QUOTED % "1," + r"|(?P<bv>[^\s\-]\S*))")
 
+# <password>VALUE</password> and friends: mask the value, keep the tags
+_XML_TAG = re.compile(
+    r"<(?P<tag>password|passwd|secret|token|api[_-]?key|apikey|access[_-]?key|secret[_-]?key|"
+    r"private[_-]?key|client[_-]?secret)>(?P<bv>[^<\r\n]+)</(?P=tag)>", re.IGNORECASE)
+
+# sshpass -p VALUE (attached or after a space)
+_SSHPASS_LINE = re.compile(r"sshpass", re.IGNORECASE)
+_SSHPASS_P = re.compile(
+    r"(?<![A-Za-z0-9-])-p[ \t]*(?:" + _QUOTED % "1," + r"|(?P<bv>\S+))")
+
 # The only rest-of-line values that are NOT masked. Each must match the whole rest.
 _CODE_EXEMPT = re.compile("|".join([
     r"(?:input|getpass|getpass\.getpass)\(\)",
@@ -97,7 +107,7 @@ _CODE_EXEMPT = re.compile("|".join([
 ]))
 _CODE_WORDS = {"true", "false", "none", "null", "str", "int", "bytes",
                "token", "secret", "password", "passwd", "pwd", "pass", "key", "api_key", "apikey"}
-_OPENERS = ("(", "[", "{", '"""', "'''", "\\")
+_OPENERS = ("(", "[", "{", '"""', "'''", "\\", "|", ">", "|-", ">-", "|+", ">+")
 _NSIT_MARKERS = ("<!-- nsit:start -->", "<!-- nsit:end -->")
 _ZERO_WIDTH = re.compile("[\u200b\u200c\u200d\ufeff]")
 
@@ -150,7 +160,8 @@ def _mask_rest(pattern, text):
             continue
         rest = m.group("rest")
         rs, re_ = m.span("rest")
-        opener = rest.strip() in _OPENERS
+        # an opener, a YAML block indicator or a comment: the value is on the next line
+        opener = rest.strip() in _OPENERS or (rest.strip() == "#" or rest.strip().startswith("# "))
         if not opener and not _rest_is_code(rest) and not _is_masked(rest):
             out.append(text[pos:rs])
             out.append(MASK)
@@ -231,15 +242,19 @@ def mask(text):
         text, n = _mask_value(pat, text)
         count += n
 
-    # 6. mysql -pVALUE (the --password=VALUE form is covered by the flag rule above)
-    if _DB_CLIENT_LINE.search(text):
-        out = []
-        for line in text.split("\n"):
-            if _DB_CLIENT_LINE.search(line):
-                line, n = _mask_value(_DB_ATTACHED_P, line)
-                count += n
-            out.append(line)
-        text = "\n".join(out)
+    # 6. mysql -pVALUE (the --password=VALUE form is covered by the flag rule above),
+    #    sshpass -p VALUE, and XML tags
+    for line_re, pat in ((_DB_CLIENT_LINE, _DB_ATTACHED_P), (_SSHPASS_LINE, _SSHPASS_P)):
+        if line_re.search(text):
+            out = []
+            for line in text.split("\n"):
+                if line_re.search(line):
+                    line, n = _mask_value(pat, line)
+                    count += n
+                out.append(line)
+            text = "\n".join(out)
+    text, n = _mask_value(_XML_TAG, text)
+    count += n
 
     # 7. long random-looking strings
     found = [0]

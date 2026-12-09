@@ -245,6 +245,32 @@ class MaskTests(unittest.TestCase):
         self.assertEqual(secrets_filter.mask("curl --user bob:" + "hunter22 x")[0],
                          "curl --user bob:" + M + " x")
 
+    def test_yaml_block_scalars_and_comments(self):
+        pw, M = "pass" + "word", secrets_filter.MASK
+        for ind in ["|", ">", "|-", ">-", "|+", ">+", "# real value below", "#"]:
+            with self.subTest(ind):
+                masked, n = secrets_filter.mask(pw + ": " + ind + "\n  hunter2hunter2\nafter: x")
+                self.assertEqual(masked, pw + ": " + ind + "\n  " + M + "\nafter: x")
+                self.assertEqual(secrets_filter.mask(masked)[0], masked)
+
+    def test_xml_tags(self):
+        M = secrets_filter.MASK
+        for tag in ["pass" + "word", "Secret", "api_" + "key", "Access-Key", "client_" + "secret"]:
+            with self.subTest(tag):
+                text = "<%s>hunter2 x</%s>" % (tag, tag)
+                self.assertEqual(secrets_filter.mask(text), ("<%s>%s</%s>" % (tag, M, tag), 1))
+        self.assertEqual(secrets_filter.mask("<name>hunter2</name>")[1], 0)
+
+    def test_sshpass(self):
+        M = secrets_filter.MASK
+        self.assertEqual(secrets_filter.mask("sshpass -p " + "hunter22 ssh host")[0],
+                         "sshpass -p " + M + " ssh host")
+        self.assertEqual(secrets_filter.mask("sshpass -p" + "hunter22 ssh host")[0],
+                         "sshpass -p" + M + " ssh host")
+        self.assertEqual(secrets_filter.mask("sshpass -p '" + "hunter 22' ssh host")[0],
+                         "sshpass -p '" + M + "' ssh host")
+        self.assertEqual(secrets_filter.mask("ssh -p 2222 host")[1], 0)
+
     def test_pgp_private_key_block_header(self):
         header = "-----BEGIN " + "PGP PRIVATE KEY BLOCK-----"
         end = "-----END " + "PGP PRIVATE KEY BLOCK-----"
