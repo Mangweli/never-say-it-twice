@@ -1,5 +1,9 @@
 {
-  "name": "never-say-it-twice",
-  "version": "0.1.0",
-  "description": "My entry for the Never say it twice challenge."
+  "name": "nsit",
+  "version": "0.2.0",
+  "description": "Never say it twice: project memory for Claude Code. Remembers decisions with their reason, retires them when they stop applying, shows them only where they belong, learns from failed commands and blocks a rule broken twice.",
+  "author": { "name": "Mangweli" },
+  "repository": "https://github.com/Mangweli/never-say-it-twice",
+  "license": "MIT",
+  "keywords": ["memory", "decisions", "rules", "project-memory", "hooks"]
 }

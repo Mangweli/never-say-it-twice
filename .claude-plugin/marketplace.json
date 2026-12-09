@@ -3,9 +3,9 @@
   "owner": { "name": "Mangweli" },
   "plugins": [
     {
-      "name": "never-say-it-twice",
+      "name": "nsit",
       "source": "./solution",
-      "description": "My entry for the Never say it twice challenge."
+      "description": "Never say it twice: project memory for Claude Code. Remembers decisions with their reason, retires them when they stop applying, shows them only where they belong, learns from failed commands and blocks a rule broken twice."
     }
   ]
 }
