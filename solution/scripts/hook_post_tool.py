@@ -42,49 +42,11 @@ SUBCOMMAND_TOOLS = ("git", "npm", "yarn", "pnpm", "cargo", "go", "make", "docker
                     "uv", "poetry")
 
 
+from hook_pre_tool import split_shell  # noqa: E402
+
+
 def split_segments(command):
-    """Split on unquoted &&, ||, ; and newlines; inside a segment drop an unquoted pipe and what follows."""
-    segs, cur, quote, skip, i, n = [], [], None, False, 0, len(command)
-
-    def flush():
-        seg = "".join(cur).strip()
-        if seg:
-            segs.append(seg)
-        del cur[:]
-
-    while i < n:
-        ch = command[i]
-        if quote:
-            if not skip:
-                cur.append(ch)
-            if ch == "\\" and quote == '"' and i + 1 < n:
-                i += 1
-                if not skip:
-                    cur.append(command[i])
-            elif ch == quote:
-                quote = None
-        elif ch in "'\"":
-            quote = ch
-            if not skip:
-                cur.append(ch)
-        elif ch == "\\" and i + 1 < n:
-            if not skip:
-                cur.append(command[i:i + 2])
-            i += 1
-        elif command.startswith("&&", i) or command.startswith("||", i):
-            flush()
-            skip = False
-            i += 1
-        elif ch in ";\n":
-            flush()
-            skip = False
-        elif ch == "|":
-            skip = True
-        elif not skip:
-            cur.append(ch)
-        i += 1
-    flush()
-    return segs
+    return split_shell(command, pipe_stages=False)
 
 
 _REDIRECT = re.compile(r"(?<!\S)\d*>>?&?[ \t]*[^\s;|&]+")
@@ -178,18 +140,32 @@ def _short(cmd, limit=80):
     return cmd if len(cmd) <= limit else cmd[:limit - 3] + "..."
 
 
+ERROR_PREFIXES = ("bash:", "/bin/bash:", "sh:", "zsh:", "ModuleNotFoundError", "ImportError",
+                  "error:")
+
+
+def _line_is_error(line):
+    return line.startswith("E   ") or line.lstrip().startswith(ERROR_PREFIXES)
+
+
 def _output_failure(response):
-    """First output line (masked) that shows the command could not run, or None."""
+    """First output line (masked) that shows the command could not run, or None.
+
+    A signature counts in stderr, or in a line that starts like a shell or tool error;
+    the same words inside ordinary output (cat, grep) do not.
+    """
     if isinstance(response, str):
-        text = response
+        streams = [(response, False)]
     elif isinstance(response, dict):
-        text = "\n".join(str(response.get(k)) for k in ("stdout", "stderr") if response.get(k))
+        streams = [(str(response.get(k)), k == "stderr") for k in ("stdout", "stderr")
+                   if response.get(k)]
     else:
         return None
-    text = secrets_filter.mask(text[:4000])[0]
-    for line in text.splitlines():
-        if any(m in line for m in OUTPUT_MARKERS):
-            return line.strip()[:200]
+    for text, is_stderr in streams:
+        text = secrets_filter.mask(text[:4000])[0]
+        for line in text.splitlines():
+            if any(m in line for m in OUTPUT_MARKERS) and (is_stderr or _line_is_error(line)):
+                return line.strip()[:200]
     return None
 
 

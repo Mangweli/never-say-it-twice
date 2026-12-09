@@ -43,9 +43,18 @@ def _tool_matches(spec, tool):
         return tool in spec.split("|")
 
 
-def _segments(command):
-    """Parts of a shell line split on unquoted &&, ||, ; and newlines, each without its pipe."""
+HEREDOC = re.compile(r"<<-?[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|([A-Za-z0-9_]+))")
+
+
+def split_shell(command, pipe_stages=False):
+    """Split a shell line into segments at unquoted &&, ||, ; and newlines.
+
+    pipe_stages=True: every pipe stage is its own segment.
+    pipe_stages=False: an unquoted pipe drops the rest of its segment.
+    Heredoc bodies (up to the line that is just the delimiter) are skipped.
+    """
     segs, cur, quote, skip, i, n = [], [], None, False, 0, len(command)
+    heredocs = []
 
     def flush():
         seg = "".join(cur).strip()
@@ -72,6 +81,20 @@ def _segments(command):
             if not skip:
                 cur.append(command[i:i + 2])
             i += 1
+        elif command.startswith("<<<", i):
+            if not skip:
+                cur.append("<<<")
+            i += 2
+        elif command.startswith("<<", i):
+            m = HEREDOC.match(command, i)
+            if m:
+                heredocs.append(m.group(1) or m.group(2) or m.group(3))
+                if not skip:
+                    cur.append(m.group(0))
+                i = m.end() - 1
+            elif not skip:
+                cur.append("<<")
+                i += 1
         elif command.startswith("&&", i) or command.startswith("||", i):
             flush()
             skip = False
@@ -79,13 +102,57 @@ def _segments(command):
         elif ch in ";\n":
             flush()
             skip = False
+            if ch == "\n" and heredocs:
+                j = i + 1
+                for word in heredocs:
+                    while j < n:
+                        eol = command.find("\n", j)
+                        line = command[j:eol if eol >= 0 else n]
+                        j = eol + 1 if eol >= 0 else n
+                        if line.strip() == word:
+                            break
+                heredocs = []
+                i = j - 1
         elif ch == "|":
-            skip = True
+            if pipe_stages:
+                flush()
+            else:
+                skip = True
         elif not skip:
             cur.append(ch)
         i += 1
     flush()
     return segs
+
+
+_WRAP_WORDS = ("sudo", "env", "command", "exec", "time", "nohup")
+
+
+def strip_prefixes(seg):
+    """Drop leading VAR=value words, sudo/env/command/exec/time/nohup, '(' and '{ '."""
+    seg = seg.strip()
+    while True:
+        if seg.startswith("("):
+            seg = seg[1:].lstrip()
+        elif seg.startswith("{ "):
+            seg = seg[2:].lstrip()
+        else:
+            parts = seg.split(None, 1)
+            if len(parts) == 2 and (re.match(r"[A-Za-z_][A-Za-z0-9_]*=\S*$", parts[0])
+                                    or parts[0] in _WRAP_WORDS):
+                seg = parts[1].lstrip()
+            else:
+                return seg
+
+
+def _segments(command):
+    out = []
+    for sg in split_shell(command, pipe_stages=True):
+        out.append(sg)
+        stripped = strip_prefixes(sg)
+        if stripped != sg:
+            out.append(stripped)
+    return out
 
 
 def _pattern_matches(pat, tool, command, rel):

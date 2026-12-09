@@ -53,7 +53,7 @@ Every write that persists goes through one function (`persist` in `scripts/nsit.
 - **Everything after a secret keyword is masked:** after `password`, `token`, `secret`, `api_key` and similar, followed by `=`, `:` or "is", the rest of the line is masked.
 - **Long random-looking strings are masked.**
 
-Known limits, by design: a block pattern anchored with `^` does not see through `sudo`, `bash -c "…"` or `git -C dir push`. Known limits of the secret filter: a password written with no separator ("password hunter2") is not caught, because catching it would blank ordinary prose. A rule whose own text ends in "token:" or "password =" has its next line blanked too (the safe side).
+Known limits, by design: a Bash block pattern anchored with `^` is checked on every `&&`, `||`, `;` and pipe segment, after stripping `VAR=…`, `sudo`, `env`, `time`, `nohup`, `(` and `{`. It is still best-effort: it does not see inside `$(…)`, backticks, `bash -c "…"`, `git -C dir push` or wrappers with their own flags (`sudo -u x …`). A pattern without `^` matches anywhere in the command. Known limits of the secret filter: a password written with no separator ("password hunter2") is not caught, because catching it would blank ordinary prose. A rule whose own text ends in "token:" or "password =" has its next line blanked too (the safe side).
 
 JSON files are masked field by field and checked to stay valid. The values of `.env*`, `*.pem`, `id_*` and `credentials*` files are never recorded. Tests try to save each pattern and assert it never reaches disk.
 

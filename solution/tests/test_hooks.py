@@ -182,6 +182,18 @@ class PreToolTests(Base):
         self.assertIsNone(self.pre("Bash", command='echo "git push"'))
         self.assertIsNone(self.pre("Bash", command="git status | grep 'x && git push'"))
 
+    def test_guard_pipe_stage_prefixes_and_heredoc(self):
+        self.put(entry("r-0001", "Never run git push", kind="guard",
+                       block={"tool": "Bash", "pattern": "^git push"}))
+        for cmd in ["echo hi | git push", "FOO=1 git push", "sudo git push", "(git push)",
+                    "{ git push; }", "env A=b nohup git push origin", "time git push",
+                    "ls\ncat <<EOF\nx\nEOF\ngit push"]:
+            out = self.pre("Bash", command=cmd)
+            self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny", cmd)
+        for cmd in ["cat <<EOF\ngit push\nEOF", "cat <<'EOF' > f.txt\ngit push\nmore\nEOF\nls",
+                    "cat <<-X\n\tgit push\n\tX", "git status | cat", "echo 'a | git push'"]:
+            self.assertIsNone(self.pre("Bash", command=cmd), cmd)
+
     def test_lesson_reminder_in_segment(self):
         self.put(entry("r-0001", "run pytest as uv run pytest", kind="lesson",
                        block={"tool": "Bash", "pattern": "^pytest"}))
@@ -363,6 +375,29 @@ class PostToolTests(Base):
         self.assertEqual(self.pending()[0]["error"], "ModuleNotFoundError: No module named x")
         self.assertIsNone(self.piped("ls", "3 passed"))
         self.assertEqual(len(self.pending()), 1)
+
+    def test_signature_needs_error_context(self):
+        # words inside ordinary output are not a failure
+        self.assertIsNone(self.piped("cat notes.txt", "to fix: No module named x is a known issue"))
+        self.assertIsNone(self.piped("grep -r command notes", "notes.md:see ': command not found' docs"))
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".claude")))
+        # real shell error line in stdout, and any signature in stderr, still count
+        self.piped("pytest", "/bin/bash: line 1: pytest: command not found")
+        self.assertEqual(len(self.pending()), 1)
+        self.run_hook("hook_post_tool.py", {
+            "hook_event_name": "PostToolUse", "tool_name": "Bash", "session_id": "s1",
+            "tool_input": {"command": "tool x"},
+            "tool_response": {"stdout": "", "stderr": "tool: No module named foo"}})
+        self.assertEqual(len(self.pending()), 2)
+        self.run_hook("hook_post_tool.py", {
+            "hook_event_name": "PostToolUse", "tool_name": "Bash", "session_id": "s1",
+            "tool_input": {"command": "pytest"},
+            "tool_response": {"stdout": "E   ModuleNotFoundError: No module named y\n"}})
+        self.assertEqual(len(self.pending()), 3)
+
+    def test_heredoc_not_split_in_normalise(self):
+        import hook_post_tool as h
+        self.assertEqual(h.normalise_command("cat <<EOF\ngit push\nEOF"), "cat <<EOF")
 
     def test_normalise(self):
         import hook_post_tool as h
