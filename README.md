@@ -53,7 +53,7 @@ Every write that persists goes through one function (`persist` in `scripts/nsit.
 - **Everything after a secret keyword is masked:** after `password`, `token`, `secret`, `api_key` and similar, followed by `=`, `:` or "is", the rest of the line is masked.
 - **Long random-looking strings are masked.**
 
-Known limits, by design: a password written with no separator ("password hunter2") is not caught, because catching it would blank ordinary prose. A rule whose own text ends in "token:" or "password =" has its next line blanked too (the safe side).
+Known limits, by design: a block pattern anchored with `^` does not see through `sudo`, `bash -c "…"` or `git -C dir push`. Known limits of the secret filter: a password written with no separator ("password hunter2") is not caught, because catching it would blank ordinary prose. A rule whose own text ends in "token:" or "password =" has its next line blanked too (the safe side).
 
 JSON files are masked field by field and checked to stay valid. The values of `.env*`, `*.pem`, `id_*` and `credentials*` files are never recorded. Tests try to save each pattern and assert it never reaches disk.
 
@@ -76,6 +76,6 @@ solution/
 ## Extensions
 
 - **Repeated failures become instructions:** a command that keeps failing becomes an instruction, not only what the person types.
-- **Scenario runner:** `python3 solution/scripts/run_scenarios.py [project] [--only N] [--dry-run]` plays the teach-then-check scenarios in two headless sessions, on a throwaway clone of the project, and prints PASS/FAIL per scenario (`--keep` keeps the clone and each session's output). Last run on the public Flask repo: scenarios 1, 2, 3, 4, 6, 7 and 8 pass; 5 (failure lesson) was skipped because `uv` is not installed on the test machine. The lesson logic itself is covered by the unit tests.
+- **Scenario runner:** `python3 solution/scripts/run_scenarios.py [project] [--only N] [--dry-run]` plays the teach-then-check scenarios in two headless sessions, on a throwaway clone of the project, and prints PASS/FAIL per scenario (`--keep` keeps the clone and each session's output). Last runs on the public Flask repo: all 8 scenarios pass. In scenario 5, `pytest -q` failed with "command not found", `uv run pytest -q` worked, the plugin saved the lesson by itself, and the next session ran `uv run pytest -q` straight away.
 - **Stale detection:** stale rules are found from anchors, and revived when the file comes back.
 - **Dutch trigger words** for decisions.

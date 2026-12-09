@@ -42,13 +42,71 @@ SUBCOMMAND_TOOLS = ("git", "npm", "yarn", "pnpm", "cargo", "go", "make", "docker
                     "uv", "poetry")
 
 
+def split_segments(command):
+    """Split on unquoted &&, ||, ; and newlines; inside a segment drop an unquoted pipe and what follows."""
+    segs, cur, quote, skip, i, n = [], [], None, False, 0, len(command)
+
+    def flush():
+        seg = "".join(cur).strip()
+        if seg:
+            segs.append(seg)
+        del cur[:]
+
+    while i < n:
+        ch = command[i]
+        if quote:
+            if not skip:
+                cur.append(ch)
+            if ch == "\\" and quote == '"' and i + 1 < n:
+                i += 1
+                if not skip:
+                    cur.append(command[i])
+            elif ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+            if not skip:
+                cur.append(ch)
+        elif ch == "\\" and i + 1 < n:
+            if not skip:
+                cur.append(command[i:i + 2])
+            i += 1
+        elif command.startswith("&&", i) or command.startswith("||", i):
+            flush()
+            skip = False
+            i += 1
+        elif ch in ";\n":
+            flush()
+            skip = False
+        elif ch == "|":
+            skip = True
+        elif not skip:
+            cur.append(ch)
+        i += 1
+    flush()
+    return segs
+
+
+_REDIRECT = re.compile(r"(?<!\S)\d*>>?&?[ \t]*[^\s;|&]+")
+
+
+def normalise_command(command):
+    """The command that does the real work: no pipeline, redirections, cd/export/source."""
+    segs = [" ".join(_REDIRECT.sub("", sg).split()) for sg in split_segments(command)]
+    segs = [sg for sg in segs if sg]
+    for sg in reversed(segs):
+        if sg.split()[0] not in ("cd", "export", "source", "."):
+            return sg
+    return segs[-1] if segs else ""
+
+
 def parse(command):
     """Return (core, subcommand, prefix) of a command.
 
     prefix is how the program is invoked (wrappers and the program itself, without its
     arguments), e.g. 'uv run pytest' for `uv run pytest -q`.
     """
-    w = _words(command)
+    w = _words(normalise_command(command))
     while w and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w[0]):
         w = w[1:]
     prefix = []
@@ -92,6 +150,47 @@ def _is_failure(event, response):
         if response.get("is_error") is True or response.get("isError") is True:
             return True, None
     return False, None
+
+
+OUTPUT_MARKERS = (": command not found", "No module named", "ModuleNotFoundError",
+                  "ImportError while loading conftest",
+                  "is not recognized as an internal or external command", "error: Failed to spawn")
+
+
+def _is_setup_error(code, text):
+    """Exit code 127, or output that shows the tool could not run at all."""
+    return code == 127 or any(m in str(text or "") for m in OUTPUT_MARKERS)
+
+
+def _canon(command):
+    """Command with equivalent spellings folded: python3/python, pip3/pip, ./X/X."""
+    w = _words(command)
+    i = 0
+    while i < len(w) and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w[i]):
+        i += 1
+    if i < len(w):
+        first = w[i][2:] if w[i].startswith("./") and len(w[i]) > 2 else w[i]
+        w[i] = {"python3": "python", "pip3": "pip"}.get(first, first)
+    return " ".join(w)
+
+
+def _short(cmd, limit=80):
+    return cmd if len(cmd) <= limit else cmd[:limit - 3] + "..."
+
+
+def _output_failure(response):
+    """First output line (masked) that shows the command could not run, or None."""
+    if isinstance(response, str):
+        text = response
+    elif isinstance(response, dict):
+        text = "\n".join(str(response.get(k)) for k in ("stdout", "stderr") if response.get(k))
+    else:
+        return None
+    text = secrets_filter.mask(text[:4000])[0]
+    for line in text.splitlines():
+        if any(m in line for m in OUTPUT_MARKERS):
+            return line.strip()[:200]
+    return None
 
 
 def _error_info(text):
@@ -150,6 +249,10 @@ def handle(root, data):
     response = data.get("tool_response")
     sid = str(data.get("session_id") or "")
     failed, code = _is_failure(event, response)
+    out_err = None
+    if not failed:
+        out_err = _output_failure(response)
+        failed = out_err is not None
     raw_pending = os.path.join(root, PENDING)
     if not failed and not os.path.exists(raw_pending):
         return None
@@ -157,17 +260,22 @@ def handle(root, data):
     before = list(items)
     c, sub, prefix = parse(command)
     cmd_m = secrets_filter.mask(command)[0][:300]  # mask the whole command, then cut
+    norm_m = secrets_filter.mask(normalise_command(command))[0][:300]
     if failed:
         text = data.get("error")
         if not text and isinstance(response, dict):
             text = response.get("stderr") or response.get("error") or response.get("stdout")
-        tcode, err = _error_info(secrets_filter.mask(str(text or ""))[0])
+        masked_text = secrets_filter.mask(str(text or ""))[0]
+        tcode, err = _error_info(masked_text)
+        if out_err:
+            err = out_err
         if code is None:
             code = tcode
+        setup = _is_setup_error(code, masked_text[:4000]) or out_err is not None
         if _touches_secret_path(command):
             err = "[not recorded]"
-        items.append({"session_id": sid, "command": cmd_m, "core": c, "sub": sub, "prefix": prefix,
-                      "exit_code": code, "error": err, "at": nsit.now_utc()})
+        items.append({"session_id": sid, "command": cmd_m, "norm": norm_m, "core": c, "sub": sub, "prefix": prefix,
+                      "setup": setup, "exit_code": code, "error": err, "at": nsit.now_utc()})
         _save(root, items, before)
         same = [i for i in items if i.get("session_id") == sid and i.get("command") == cmd_m]
         if len(same) >= 2:
@@ -187,7 +295,8 @@ def handle(root, data):
     items.remove(match)
     _save(root, items, before)
     failed_cmd = match.get("command", "")
-    w = _words(failed_cmd)
+    failed_norm = match.get("norm") or failed_cmd
+    w = _words(failed_norm)
     while w and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w[0]):
         w = w[1:]
     n = 1
@@ -197,6 +306,24 @@ def handle(root, data):
             break
     pattern = "^" + " ".join(re.escape(x) for x in w[:n])
     err = match.get("error", "")
+    ts = match.get("at", "")
+    if _canon(failed_norm) == _canon(norm_m):
+        return None  # only an equivalent spelling differs: nothing to learn
+    text = "In this project run %s as `%s`, not `%s`." % (c, _short(norm_m), _short(failed_norm))
+    raw = {"kind": "lesson", "text": text, "why": "`%s` failed: %s" % (failed_norm, err),
+           "who": "claude",
+           "source": "failed command `%s` then `%s` in session %s, %s" % (failed_norm, norm_m, sid, ts),
+           "scope": {"global": True}, "block": {"tool": "Bash", "pattern": pattern}}
+    try:
+        if not match.get("setup"):
+            raise ValueError("not a set-up error: suggest only")
+        code, result = nsit.save_entry(root, raw)
+        if code == 0 and result.get("id"):
+            return ("never-say-it-twice saved lesson %s: %s If this is wrong, run nsit.py forget %s "
+                    '--reason "...".' % (result["id"], text, result["id"]))
+    except BaseException as exc:
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
     return (
         "never-say-it-twice: `%(f)s` failed earlier (%(e)s) and `%(ok)s` worked. Save this as a "
         "lesson so the next session uses the working command:\n"
@@ -205,8 +332,8 @@ def handle(root, data):
         '--why "%(f)s fails: %(e)s" --who claude '
         '--source "failed command in session %(sid)s, %(ts)s" --global '
         "--block-tool Bash --block-pattern '%(pat)s'" % {
-            "f": failed_cmd, "ok": cmd_m, "e": err, "root": PLUGIN_ROOT, "core": c,
-            "sid": sid, "ts": match.get("at", ""), "pat": pattern})
+            "f": failed_norm, "ok": norm_m, "e": err, "root": PLUGIN_ROOT, "core": c,
+            "sid": sid, "ts": ts, "pat": pattern})
 
 
 def main():

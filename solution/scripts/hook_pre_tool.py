@@ -43,12 +43,58 @@ def _tool_matches(spec, tool):
         return tool in spec.split("|")
 
 
+def _segments(command):
+    """Parts of a shell line split on unquoted &&, ||, ; and newlines, each without its pipe."""
+    segs, cur, quote, skip, i, n = [], [], None, False, 0, len(command)
+
+    def flush():
+        seg = "".join(cur).strip()
+        if seg:
+            segs.append(seg)
+        del cur[:]
+
+    while i < n:
+        ch = command[i]
+        if quote:
+            if not skip:
+                cur.append(ch)
+            if ch == "\\" and quote == '"' and i + 1 < n:
+                i += 1
+                if not skip:
+                    cur.append(command[i])
+            elif ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+            if not skip:
+                cur.append(ch)
+        elif ch == "\\" and i + 1 < n:
+            if not skip:
+                cur.append(command[i:i + 2])
+            i += 1
+        elif command.startswith("&&", i) or command.startswith("||", i):
+            flush()
+            skip = False
+            i += 1
+        elif ch in ";\n":
+            flush()
+            skip = False
+        elif ch == "|":
+            skip = True
+        elif not skip:
+            cur.append(ch)
+        i += 1
+    flush()
+    return segs
+
+
 def _pattern_matches(pat, tool, command, rel):
     if tool == "Bash":
         try:
-            return re.search(pat, command) is not None
+            rx = re.compile(pat)
         except re.error:
             return pat in command
+        return rx.search(command) is not None or any(rx.search(sg) for sg in _segments(command))
     return rel is not None and (fnmatch.fnmatch(rel, pat) or pat == rel
                                 or (pat.endswith("/**") and rel.startswith(pat[:-2])))
 
