@@ -76,6 +76,6 @@ solution/
 ## Extensions
 
 - **Repeated failures become instructions:** a command that keeps failing becomes an instruction, not only what the person types.
-- **Scenario runner:** `python3 solution/scripts/run_scenarios.py [project] [--only N] [--dry-run]` plays the teach-then-check scenarios in two headless sessions, on a throwaway clone of the project, and prints PASS/FAIL per scenario.
+- **Scenario runner:** `python3 solution/scripts/run_scenarios.py [project] [--only N] [--dry-run]` plays the teach-then-check scenarios in two headless sessions, on a throwaway clone of the project, and prints PASS/FAIL per scenario (`--keep` keeps the clone and each session's output). Last run on the public Flask repo: scenarios 1, 2, 3, 4, 6, 7 and 8 pass; 5 (failure lesson) was skipped because `uv` is not installed on the test machine. The lesson logic itself is covered by the unit tests.
 - **Stale detection:** stale rules are found from anchors, and revived when the file comes back.
 - **Dutch trigger words** for decisions.
